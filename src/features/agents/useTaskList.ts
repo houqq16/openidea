@@ -42,11 +42,12 @@ export function useTaskList(query: string, phoneBranch?: string | null) {
         query,
         providers
           ? [
+              task.projectRoot ?? null,
               task.provider,
               providers.find((p) => p.id === task.provider)?.name ?? null,
               task.isolation === "local" && !task.remote ? (phoneBranch ?? null) : null,
             ]
-          : undefined,
+          : [task.projectRoot ?? null],
       );
       if (hit) found.set(task.id, hit);
     }

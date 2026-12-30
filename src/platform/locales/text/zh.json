@@ -1,4 +1,6 @@
 {
+  "Independent chat": "独立会话",
+  "No project": "不关联项目",
   "Keep agent conversations in one row above wrapping file tabs": "智能体会话单独显示在首行，文件标签自动换行",
   "1 comment": "1 条评论",
   "Discard all {count} queued comments?": "丢弃全部 {count} 条待发送评论？",

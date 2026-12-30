@@ -221,7 +221,7 @@ function draftKey(member?: string | null) {
   const project = useProject.getState().project;
   const location = projectLocation(project?.root);
   if (!location) return null;
-  return projectDraftKey(location, member && project?.workspace?.projects.includes(member) ? member : null);
+  return projectDraftKey(location, member && project?.workspace?.projects?.includes(member) ? member : null);
 }
 
 function restoreProjectDraft(member?: string | null) {
@@ -248,7 +248,7 @@ function restoreProjectDraft(member?: string | null) {
 export function updateDraft(patch: Partial<Draft>) {
   const project = useProject.getState().project;
   const member = patch.projectRoot;
-  if (member && project?.workspace?.projects.includes(member) && member !== useAgents.getState().draft.projectRoot) {
+  if (member && project?.workspace?.projects?.includes(member) && member !== useAgents.getState().draft.projectRoot) {
     restoreProjectDraft(member);
     const location = projectLocation(project.root);
     if (location) save(lastMemberKey(location), member);
@@ -2015,7 +2015,8 @@ function sessionChoices(options: AgentConfigOption[], serviceTier?: string): Age
  * older there than in the editor: unsaved documents are saved first, as before running a tool.
  * Undefined without an editor service, so callers only wait when there is something to save.
  */
-function saveDocumentsForAgent(): Promise<void> | undefined {
+function saveDocumentsForAgent(root?: string | null): Promise<void> | undefined {
+  if (outsideWindow(root)) return;
   const editor = maybeEditorService();
   return editor?.saveAll?.({ skipUntitled: true }).catch(() => undefined);
 }
@@ -2059,12 +2060,12 @@ export async function startTask(
   const swarm = canStartSwarm && ((draft.swarm ?? false) || typedSwarm !== null);
   const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
   try {
-    const saving = saveDocumentsForAgent();
+    const saving = saveDocumentsForAgent(projectRoot);
     if (saving) await saving;
     const task = await call(
       commands.agentCreate({
         projectRoot,
-        prompt: outgoingPrompt(HOME, sent),
+        prompt: outgoingPrompt(HOME, sent, projectRoot),
         provider: providerId,
         config,
         isolation,
@@ -2191,12 +2192,12 @@ export async function startCompareTasks(
     : null;
 
   try {
-    const saving = saveDocumentsForAgent();
+    const saving = saveDocumentsForAgent(projectRoot);
     if (saving) await saving;
     const created = await call(
       commands.agentCreateBatch({
         projectRoot,
-        prompt: outgoingPrompt(HOME, composer),
+        prompt: outgoingPrompt(HOME, composer, projectRoot),
         isolation,
         base: isolation === "worktree" ? draft.base : null,
         targets: builtTargets,
@@ -2261,9 +2262,9 @@ export async function sendComparisonPrompt(
   const composer = composerDraft(composerKey);
   if (!canSend(composer)) return;
   const started = generation;
-  const prompt = outgoingPrompt(composerKey, composer);
+  const prompt = outgoingPrompt(composerKey, composer, useAgents.getState().tasks.get(taskIds[0]!)?.projectRoot);
   const clearPreviews = taskIds.map((id) => previewSubmittedPrompt(id, prompt));
-  const saving = saveDocumentsForAgent();
+  const saving = saveDocumentsForAgent(useAgents.getState().tasks.get(taskIds[0]!)?.projectRoot);
   if (saving) await saving;
   const results = await Promise.allSettled(taskIds.map((id) => call(commands.agentPrompt(id, prompt, now))));
   const failures: string[] = [];
@@ -2442,8 +2443,18 @@ export function replySettings(task: AgentTask, composer: ComposerDraft) {
   return { target, recipient, handoff, choices };
 }
 
-function outgoingPrompt(key: string, draft: ComposerDraft): AgentPrompt {
+function outsideWindow(root?: string | null): boolean {
+  const project = useProject.getState().project;
+  return !!root && root !== project?.root && !project?.workspace?.projects?.includes(root);
+}
+
+function outgoingPrompt(
+  key: string,
+  draft: ComposerDraft,
+  root = useAgents.getState().tasks.get(key)?.projectRoot,
+): AgentPrompt {
   const prompt = promptOf(key, draft);
+  if (outsideWindow(root)) return prompt;
   const editor = editorContext(key);
   return editor ? { ...prompt, editor } : prompt;
 }
@@ -2755,7 +2766,7 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const clearPreview = previewSubmittedPrompt(task, prompt);
   const taken = takeSubmittedComposer(task, composer);
   try {
-    const saving = saveDocumentsForAgent();
+    const saving = saveDocumentsForAgent(useAgents.getState().tasks.get(task)?.projectRoot);
     if (saving) await saving;
     await call(commands.agentPrompt(task, prompt, now));
   } catch (error) {
@@ -2865,7 +2876,7 @@ export async function rerunFrom(
   try {
     await stopForEdit(task);
     await call(commands.agentRollback(task, turn, true));
-    const saving = saveDocumentsForAgent();
+    const saving = saveDocumentsForAgent(useAgents.getState().tasks.get(task)?.projectRoot);
     if (saving) await saving;
     await call(commands.agentPrompt(task, { text, files, images }, false));
   } catch (e) {

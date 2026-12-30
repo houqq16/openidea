@@ -5,6 +5,7 @@
 
 pub mod boot;
 pub mod peer;
+mod shared_sessions;
 
 use crate::Host;
 use boot::BootServiceManager;
@@ -126,6 +127,7 @@ pub struct AutomationService {
     in_flight: Mutex<InFlightClaims>,
     lease_file: Mutex<Option<std::fs::File>>,
     headless_agents: Mutex<HashMap<PathBuf, Arc<AgentManager>>>,
+    shared_views: Mutex<HashMap<String, shared_sessions::View>>,
     chat_agents: Mutex<Option<Arc<AgentManager>>>,
     owner: Arc<OwnerNode>,
     pub boot: BootServiceManager,
@@ -159,6 +161,7 @@ impl AutomationService {
             in_flight: Mutex::new(InFlightClaims::default()),
             lease_file: Mutex::new(None),
             headless_agents: Mutex::new(HashMap::new()),
+            shared_views: Mutex::default(),
             chat_agents: Mutex::new(None),
             owner: Arc::new(OwnerNode::new(instance_id)),
             boot: BootServiceManager::with_override_dir(boot_override_dir),
@@ -468,10 +471,9 @@ impl AutomationService {
         if reason != ide_agent::AgentShutdownReason::WindowClose {
             return false;
         }
-        if !host.global_settings.effective().agents.automations.keep_alive_in_background {
-            return false;
-        }
-        if !self.has_active_work_for(root) {
+        if !Self::has_shared_view(agents)
+            && (!host.global_settings.effective().agents.automations.keep_alive_in_background || !self.has_active_work_for(root))
+        {
             return false;
         }
         let cfg_dir = host.config_dir.clone();
@@ -2525,8 +2527,7 @@ impl AutomationService {
             }));
         }
         self.bridge_manager_events(&mgr, Some(canon.clone()));
-        self.headless_agents.lock().insert(canon, mgr.clone());
-        Ok(mgr)
+        Ok(self.headless_agents.lock().entry(canon).or_insert(mgr).clone())
     }
 
     fn resolve_chat_agents(&self, host: &Host) -> IdeResult<Arc<AgentManager>> {
@@ -2560,8 +2561,7 @@ impl AutomationService {
             }));
         }
         self.bridge_manager_events(&mgr, None);
-        *self.chat_agents.lock() = Some(mgr.clone());
-        Ok(mgr)
+        Ok(self.chat_agents.lock().get_or_insert(mgr).clone())
     }
 
     /// Returns task IDs currently running on another live OpenIDEA worker process (`--scheduler`)
@@ -2637,7 +2637,7 @@ impl AutomationService {
         for proj in host.projects() {
             if !proj.light && proj.agents.has_task(task_id) {
                 let c = canonical(&proj.root);
-                if !scope.allowed_roots.iter().any(|w| w == &c) {
+                if !scope.allowed_roots.contains(&c) && !Self::shared_access(host, window, &c) {
                     return Err(IdeError::invalid("task belongs to another project"));
                 }
                 if require_trust {
@@ -2652,7 +2652,7 @@ impl AutomationService {
         for (root, mgr) in self.headless_agents.lock().clone() {
             if mgr.has_task(task_id) {
                 let c = canonical(&root);
-                if !scope.allowed_roots.iter().any(|w| w == &c) {
+                if !scope.allowed_roots.contains(&c) && !Self::shared_access(host, window, &c) {
                     return Err(IdeError::invalid("task belongs to another project"));
                 }
                 if require_trust {
@@ -2846,6 +2846,7 @@ impl AutomationService {
     }
 
     pub fn unsubscribe_window_extras(&self, subscriber: &str) {
+        self.remove_shared_view(subscriber);
         self.owner.unsubscribe(subscriber);
         if let Some(chat) = self.chat_agents.lock().clone() {
             chat.unsubscribe(&format!("__chat_win_{subscriber}"));
@@ -2998,7 +2999,7 @@ impl AutomationService {
             if host.window_project(root).is_some() {
                 return false;
             }
-            if mgr.has_live_work() || self.has_active_work_for(root) {
+            if Self::has_shared_view(mgr) || mgr.has_live_work() || self.has_active_work_for(root) {
                 return true;
             }
             mgr.shutdown_with(ide_agent::AgentShutdownReason::WindowClose);

@@ -12,9 +12,9 @@ function load(): TaskListOptions {
   try {
     const raw = localStorage.getItem(KEY);
     const o = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    return { groupByProject: o.groupByProject === true };
+    return { groupByProject: o.groupByProject !== false };
   } catch {
-    return { groupByProject: false };
+    return { groupByProject: true };
   }
 }
 

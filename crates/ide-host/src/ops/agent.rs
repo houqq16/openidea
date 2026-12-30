@@ -45,7 +45,9 @@ pub fn agent_subscribe(
     let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
     match host.project(window) {
         Ok(proj) => {
-            for t in proj.agents.subscribe_as(&subscriber, sink.clone()) {
+            for t in proj.agents.subscribe_as(&subscriber, sink.clone()).into_iter().chain(
+                host.automations.subscribe_shared(host, window, &subscriber, sink.clone()),
+            ) {
                 by_id.insert(t.id.clone(), t);
             }
         }
@@ -139,6 +141,10 @@ pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeRe
         proj.agents.unsubscribe(&subscriber);
     }
     Ok(())
+}
+
+fn task_manager(host: &Host, window: &str, task: &str) -> IdeResult<Arc<ide_agent::AgentManager>> {
+    Ok(host.automations.authorized_local_manager(host, window, task, true)?.unwrap_or(host.project(window)?.agents.clone()))
 }
 
 /// Reads the ACP registry's install state for every provider from disk, so it runs on the
@@ -644,7 +650,11 @@ pub async fn agent_commands(
     provider: String,
     task: Option<String>,
 ) -> IdeResult<Vec<AgentCommand>> {
-    host.project(window)?.agents.commands(&provider, task.as_deref()).await
+    let agents = match task.as_deref() {
+        Some(id) => task_manager(host, window, id)?,
+        None => host.project(window)?.agents.clone(),
+    };
+    agents.commands(&provider, task.as_deref()).await
 }
 
 /// Entries of `task`'s conversation, or of its subagent `subagent`'s. On the blocking pool:
@@ -866,6 +876,13 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
     let project = host.project(window)?;
     let root = project.root.clone();
     let requested = request.project_root.take();
+    if let Some(manager) = host.automations.session_target(host, window, requested.as_ref().map(|p| p.0.as_path()))? {
+        request.prompt.editor = None;
+        request.isolation = Isolation::Local;
+        request.base = None;
+        request.worktree_path = None;
+        return manager.create(request).await;
+    }
     request.project_root = Some(IpcPath(
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
@@ -879,6 +896,12 @@ pub async fn agent_create_batch(host: &Host, window: &str, request: NewAgentBatc
     let project = host.project(window)?;
     let root = project.root.clone();
     let requested = request.project_root.take();
+    if let Some(manager) = host.automations.session_target(host, window, requested.as_ref().map(|p| p.0.as_path()))? {
+        request.prompt.editor = None;
+        request.isolation = Isolation::Local;
+        request.base = None;
+        return manager.create_batch(request).await;
+    }
     request.project_root = Some(IpcPath(
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
@@ -907,7 +930,7 @@ pub async fn agent_checkout_branch(
     create: bool,
 ) -> IdeResult<ide_vcs::CheckoutOutcome> {
     host.require_trust(window)?;
-    host.project(window)?.agents.checkout_branch(&task, &branch, create).await
+    task_manager(host, window, &task)?.checkout_branch(&task, &branch, create).await
 }
 
 /// Sends a message; while the agent works it is queued, or with `now` it interrupts the turn.
@@ -927,7 +950,11 @@ pub async fn agent_stage_attachment(
     data_base64: String,
 ) -> IdeResult<AgentStagedAttachment> {
     host.require_trust(window)?;
-    host.project(window)?.agents.stage_attachment(task.as_deref(), name, data_base64).await
+    let agents = match task.as_deref() {
+        Some(id) => task_manager(host, window, id)?,
+        None => host.project(window)?.agents.clone(),
+    };
+    agents.stage_attachment(task.as_deref(), name, data_base64).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -941,7 +968,7 @@ pub async fn agent_shell(
     request: RequestId,
 ) -> IdeResult<()> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let agents = task_manager(host, window, &task)?;
     let cancel = host.begin_request(request);
     let result = agents.run_shell(&task, &command, cancel).await;
     host.end_request(request);
@@ -964,28 +991,28 @@ pub async fn agent_answer_question(
 /// Drops a queued message and returns it (to edit it).
 #[command(trust = always)]
 pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) -> IdeResult<AgentQueued> {
-    host.project(window)?.agents.unqueue(&task, &queued)
+    task_manager(host, window, &task)?.unqueue(&task, &queued)
 }
 
 /// Sends a queued message now, interrupting the current turn.
 #[command(trust = trusted)]
 pub async fn agent_send_queued_now(host: &Host, window: &str, task: String, queued: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.send_queued_now(&task, &queued).await
+    task_manager(host, window, &task)?.send_queued_now(&task, &queued).await
 }
 
 /// Changes a session setting (model, mode, thinking effort…).
 #[command(trust = trusted)]
 pub async fn agent_set_config(host: &Host, window: &str, task: String, option: String, value: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.set_config(&task, &option, value).await
+    task_manager(host, window, &task)?.set_config(&task, &option, value).await
 }
 
 /// Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`).
 #[command(trust = trusted)]
 pub async fn agent_fork(host: &Host, window: &str, task: String, turns: Option<u32>) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    host.project(window)?.agents.fork(&task, turns).await
+    task_manager(host, window, &task)?.fork(&task, turns).await
 }
 
 /// Drops the task's turns after its first `turns`; returns the message of the first dropped one.
@@ -999,7 +1026,7 @@ pub async fn agent_rollback(
     files: bool,
 ) -> IdeResult<Option<AgentPrompt>> {
     host.require_trust(window)?;
-    host.project(window)?.agents.rollback(&task, turns, files).await
+    task_manager(host, window, &task)?.rollback(&task, turns, files).await
 }
 
 /// Checks the selected installation without modifying it.
@@ -1111,14 +1138,14 @@ pub async fn agent_probe(host: &Host, window: &str, provider: String, refresh: b
 #[command(trust = trusted)]
 pub async fn agent_refresh_usage_limits(host: &Host, window: &str, task: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.refresh_usage_limits(&task).await
+    task_manager(host, window, &task)?.refresh_usage_limits(&task).await
 }
 
 /// Reads the running session's context categories without sending a prompt.
 #[command(trust = trusted)]
 pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> IdeResult<AgentContextUsage> {
     host.require_trust(window)?;
-    host.project(window)?.agents.context_usage(&task).await
+    task_manager(host, window, &task)?.context_usage(&task).await
 }
 
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize, specta::Type)]
@@ -1272,7 +1299,7 @@ pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<St
 #[command(trust = trusted)]
 pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let agents = task_manager(host, window, &task)?;
     host.blocking(move || agents.resume(&task)).await
 }
 
@@ -1287,7 +1314,7 @@ pub async fn agent_resume_all_interrupted(host: &Host, window: &str) -> IdeResul
 /// Clears a task's interrupted state without sending a continuation prompt.
 #[command(trust = always)]
 pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    let agents = host.project(window)?.agents.clone();
+    let agents = task_manager(host, window, &task)?;
     host.blocking(move || agents.dismiss_interrupted(&task)).await
 }
 
@@ -1315,7 +1342,7 @@ async fn set_task_unread(host: &Host, window: &str, task: String, unread: bool) 
 #[command(trust = trusted)]
 pub async fn agent_set_recovery_window(host: &Host, window: &str, task: String, minutes: Option<u32>) -> IdeResult<()> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let agents = task_manager(host, window, &task)?;
     host.blocking(move || agents.set_recovery_window(&task, minutes)).await
 }
 
@@ -1370,7 +1397,7 @@ pub fn agent_respond(
 pub fn agent_archive(host: &Host, window: &str, task: String) -> IdeResult<()> {
     match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr.archive(&task),
-        None => host.project(window)?.agents.archive(&task),
+        None => task_manager(host, window, &task)?.archive(&task),
     }
 }
 
@@ -1378,7 +1405,7 @@ pub fn agent_archive(host: &Host, window: &str, task: String) -> IdeResult<()> {
 pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()> {
     match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr.unarchive(&task),
-        None => host.project(window)?.agents.unarchive(&task),
+        None => task_manager(host, window, &task)?.unarchive(&task),
     }
 }
 
@@ -1387,7 +1414,7 @@ pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()>
 pub fn agent_session_id(host: &Host, window: &str, task: String) -> IdeResult<Option<String>> {
     match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr.session_id(&task),
-        None => host.project(window)?.agents.session_id(&task),
+        None => task_manager(host, window, &task)?.session_id(&task),
     }
 }
 
@@ -1398,7 +1425,7 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
         Some(mgr) => mgr.rename(&task, &title),
         None => {
             host.require_trust(window)?;
-            host.project(window)?.agents.rename(&task, &title)
+            task_manager(host, window, &task)?.rename(&task, &title)
         }
     }
 }
@@ -1427,7 +1454,7 @@ pub async fn agent_delete(
         Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {
             host.require_trust(window)?;
-            host.project(window)?.agents.delete(&task, remove_worktree, delete_session).await
+            task_manager(host, window, &task)?.delete(&task, remove_worktree, delete_session).await
         }
     }
 }
@@ -1441,7 +1468,7 @@ pub async fn agent_changes(
     view: Option<AgentChangesView>,
 ) -> IdeResult<Vec<AgentChange>> {
     host.require_trust(window)?;
-    let agents = &host.project(window)?.agents;
+    let agents = task_manager(host, window, &task)?;
     match view.unwrap_or_default() {
         AgentChangesView::SinceStart => agents.changes(&task).await,
         AgentChangesView::Group => Ok(agents.grouped_changes(&task).await?.uncommitted),
@@ -1453,7 +1480,7 @@ pub async fn agent_changes(
 #[command(trust = trusted)]
 pub async fn agent_grouped_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentChanges> {
     host.require_trust(window)?;
-    host.project(window)?.agents.grouped_changes(&task).await
+    task_manager(host, window, &task)?.grouped_changes(&task).await
 }
 
 /// Content of `path` as `view` compares it (without: when the task started), the left side of its diff.
@@ -1466,21 +1493,21 @@ pub async fn agent_base_text(
     view: Option<AgentChangesView>,
 ) -> IdeResult<Option<String>> {
     host.require_trust(window)?;
-    host.project(window)?.agents.base_text(&task, path.into_path_buf(), view.unwrap_or_default()).await
+    task_manager(host, window, &task)?.base_text(&task, path.into_path_buf(), view.unwrap_or_default()).await
 }
 
 /// Content of `path` as it was when `task` started, independent of later commits.
 #[command(trust = trusted)]
 pub async fn agent_before_text(host: &Host, window: &str, task: String, path: IpcPath) -> IdeResult<Option<String>> {
     host.require_trust(window)?;
-    host.project(window)?.agents.before_text(&task, path.into_path_buf()).await
+    task_manager(host, window, &task)?.before_text(&task, path.into_path_buf()).await
 }
 
 /// Files recorded as edited by `task` from its own history, independent of Git status or checkpoint expiry.
 #[command(trust = trusted)]
 pub async fn agent_recorded_changes(host: &Host, window: &str, task: String) -> IdeResult<Vec<AgentRecordedChange>> {
     host.require_trust(window)?;
-    host.project(window)?.agents.recorded_changes(&task).await
+    task_manager(host, window, &task)?.recorded_changes(&task).await
 }
 
 /// Rollback: the task's changed files among `paths` (all without) back as `view` compares them.
@@ -1493,7 +1520,7 @@ pub async fn agent_rollback_changes(
     view: Option<AgentChangesView>,
 ) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.rollback_changes(&task, paths, view.unwrap_or_default()).await
+    task_manager(host, window, &task)?.rollback_changes(&task, paths, view.unwrap_or_default()).await
 }
 
 /// Accept: copies a worktree task's changed files among `paths` (all without) into the
@@ -1506,7 +1533,7 @@ pub async fn agent_accept_changes(
     paths: Option<Vec<String>>,
 ) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;
-    host.project(window)?.agents.accept_changes(&task, paths).await
+    task_manager(host, window, &task)?.accept_changes(&task, paths).await
 }
 
 /// Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
@@ -1514,7 +1541,7 @@ pub async fn agent_accept_changes(
 #[command(trust = trusted)]
 pub async fn agent_unaccept_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;
-    host.project(window)?.agents.unaccept_changes(&task).await
+    task_manager(host, window, &task)?.unaccept_changes(&task).await
 }
 
 /// Swaps accepted changes in the local checkout from `from_task` to `to_task`.
@@ -2142,7 +2169,7 @@ pub fn agent_set_mcp_overrides(
     task: String,
     overrides: std::collections::BTreeMap<String, bool>,
 ) -> IdeResult<AgentTask> {
-    host.project(window)?.agents.set_mcp_overrides(&task, overrides)
+    task_manager(host, window, &task)?.set_mcp_overrides(&task, overrides)
 }
 
 /// Updates per-session skill modes on `task`.
@@ -2153,7 +2180,7 @@ pub fn agent_set_skill_overrides(
     task: String,
     overrides: std::collections::BTreeMap<String, AgentSkillMode>,
 ) -> IdeResult<AgentTask> {
-    host.project(window)?.agents.set_skill_overrides(&task, overrides)
+    task_manager(host, window, &task)?.set_skill_overrides(&task, overrides)
 }
 
 /// Updates per-session memory overrides (auto-memory mode and per-entry modes) on `task`.
@@ -2164,7 +2191,7 @@ pub fn agent_set_memory_overrides(
     task: String,
     overrides: AgentMemoryOverrides,
 ) -> IdeResult<AgentTask> {
-    host.project(window)?.agents.set_memory_overrides(&task, overrides)
+    task_manager(host, window, &task)?.set_memory_overrides(&task, overrides)
 }
 
 fn resolve_skills_with_host_plugins(
@@ -3669,6 +3696,50 @@ mod tests {
         assert_eq!(base, "claude");
         assert_eq!(launch.program, bin);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shared_desktop_sessions_preserve_owner_and_reject_restricted_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(crate::HostConfig {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            local_data_dir: tmp.path().join("data"),
+            languages: std::sync::Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            syntax: std::sync::Arc::default(),
+            sink_for: Box::new(|_| std::sync::Arc::new(ide_core::NullSink)),
+            owner: |w| w,
+            runtime: tokio::runtime::Handle::current(),
+            project_environment: false,
+        }).with_local_desktop();
+        let first = tmp.path().join("first");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        host.open_project("main", &first).unwrap();
+        host.open_project("project-2", &other).unwrap();
+        host.set_project_trust(&first, true, false).await.unwrap();
+        let request = |root| NewAgentTask {
+            project_root: Some(IpcPath(root)),
+            prompt: AgentPrompt { text: "Idle task".into(), ..Default::default() },
+            provider: "codex".into(),
+            idle: true,
+            ..Default::default()
+        };
+        assert!(agent_create(&host, "main", request(other.clone())).await.is_err());
+        host.set_project_trust(&other, true, false).await.unwrap();
+        let task = agent_create(&host, "main", request(other.clone())).await.unwrap();
+        assert!(host.project("project-2").unwrap().agents.has_task(&task.id));
+        let chat = agent_create(&host, "main", request("__openidea_independent_chat__".into())).await.unwrap();
+        assert!(chat.project_root.unwrap().0.ends_with("chat-workspace"));
+        assert!(task_manager(&host, "project-2", &chat.id).unwrap().has_task(&chat.id));
+        let snapshot = host.automations.subscribe_shared(&host, "main", "main", Arc::new(|_| {}));
+        assert!(snapshot.iter().any(|t| t.id == task.id));
+        host.close_project("project-2");
+        assert!(task_manager(&host, "main", &task.id).unwrap().has_task(&task.id));
+        host.set_project_trust(&other, false, false).await.unwrap();
+        assert!(task_manager(&host, "main", &task.id).is_err());
+        host.automations.unsubscribe_window_extras("main");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

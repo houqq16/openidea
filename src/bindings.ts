@@ -12336,6 +12336,7 @@ export type EditorTabsSettings = {
 	multipleRows?: boolean,
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
+	agentSeparateRow?: boolean,
 	pinnedSeparateRow?: boolean,
 	/**  Tab titles in the small UI font. */
 	smallLabels?: boolean,

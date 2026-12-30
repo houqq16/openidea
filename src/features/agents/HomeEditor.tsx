@@ -9,7 +9,7 @@ import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { Button, Icon, IconButton, Select, Spinner, T, tooltipAttrs, type SelectOption } from "@/ui";
-import { defaultTaskProject } from "./project";
+import { defaultTaskProject, independentChat } from "./project";
 import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { AgentBranchPicker } from "./AgentBranchPicker";
 import { CompareModelsPopup } from "./CompareModelsPopup";
@@ -142,11 +142,42 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot),
   );
   const members = project?.workspace?.projects ?? [];
-  const root = members.includes(selected ?? "") ? selected! : (members[0] ?? project?.root ?? "");
+
+  const canShareSessions = !!project?.trusted && !remote && !phone;
+  const [recent, setRecent] = useState<string[]>([]);
+  useEffect(() => {
+    if (!canShareSessions || typeof commands.recentProjects !== "function") return;
+    let active = true;
+    void commands
+      .recentProjects()
+      .then(async (entries) => {
+        const paths = entries.filter((p) => !p.missing).map((p) => p.path);
+        const trusted = await Promise.all(
+          paths.map((path) =>
+            call(commands.projectTrustStatus(path)).then(
+              (s) => s.trusted,
+              () => false,
+            ),
+          ),
+        );
+        if (active) setRecent(paths.filter((_, i) => trusted[i]));
+      })
+      .catch(() => {
+        if (active) setRecent([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canShareSessions, project?.root]);
+  const local = members.length ? members : project ? [project.root] : [];
+  const choices = canShareSessions ? [...new Set([...local, independentChat, ...recent])] : local;
+  const root = selected && choices.includes(selected) ? selected : (local[0] ?? "");
+  const external = !!root && !local.includes(root);
+
   // Send to Agent resolves references against the project picked here.
   useEffect(() => {
-    if (members.length && draft.projectRoot !== root) updateDraft({ projectRoot: root });
-  }, [members.length, root, draft.projectRoot]);
+    if (root && draft.projectRoot !== root) updateDraft({ projectRoot: root });
+  }, [root, draft.projectRoot]);
   // A window without a project yet has no fact to show: the where row stays empty until it does.
   const projectLabel = members.length ? basename(root) : project?.name;
   const [repoState, setRepoState] = useState<{
@@ -184,7 +215,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   }, []);
 
   useEffect(() => {
-    if (!shown) return;
+    if (!shown || external) return;
     let live = true;
     const repo = project?.workspace ? root : null;
     const loadWorktrees =
@@ -220,7 +251,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     return () => {
       live = false;
     };
-  }, [root, project?.workspace, shown, repoRefreshTick]);
+  }, [root, project?.workspace, shown, repoRefreshTick, external]);
 
   const provider = providers.find((p) => p.id === draft.provider) ?? providers[0];
   const probe = useProbe(provider?.installed ? provider.id : null, provider?.command, shown);
@@ -312,7 +343,10 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   }, [shown]);
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
-  const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
+  const isGit =
+    !external &&
+    gitOn &&
+    (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
   const compareTargets = draft.compareTargets ?? [];
   const compareActive = compareTargets.length >= 2;
   const isolation = isGit ? draft.isolation : "local";
@@ -365,7 +399,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         !!provider?.installed &&
         !unavailableModel) &&
     !starting &&
-    (!project?.workspace || repoState?.root === root);
+    (external || !project?.workspace || repoState?.root === root);
 
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
@@ -390,7 +424,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (!canStart) return;
     setStarting(true);
     setError(null);
-    const projectArg = project?.workspace ? root : null;
+    const projectArg = project?.workspace || external ? root : null;
     const run = compareActive
       ? startCompareTasks(isolation, projectArg)
       : startTask(isolation, projectArg, selectedWorktree?.cwd ?? null);
@@ -432,8 +466,8 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           className={docked ? styles.dockedComposer : styles.composer}
           autoFocus={shown && !phone}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
-          root={root}
-          projectRoot={root}
+          root={root === independentChat ? "" : root}
+          projectRoot={root === independentChat ? "" : root}
           commands={agentCommands}
           history={history}
           config={config}
@@ -475,7 +509,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                 openAutomationDialog({
                   prefillPrompt: composer.text.trim(),
                   prefillSettings: {
-                    projectRoot: root || null,
+                    projectRoot: root === independentChat ? null : root || null,
                     isolation,
                     base: isolation === "worktree" ? draft.base : null,
                     provider: provider?.id ?? draft.provider,
@@ -661,17 +695,17 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               />
             </span>
           )}
-          {members.length > 1 ? (
+          {choices.length > 1 ? (
             <Select
               variant="ghost"
               aria-label={tx("Project")}
               className={styles.projectPicker}
               value={root}
-              options={members.map((path) => ({
+              options={choices.map((path) => ({
                 value: path,
-                label: basename(path),
+                label: path === independentChat ? tx("Independent chat") : basename(path),
                 verbatim: true,
-                detail: path,
+                detail: path === independentChat ? tx("No project") : path,
                 icon: "folder",
               }))}
               onChange={(path) => {

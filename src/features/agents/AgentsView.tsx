@@ -88,16 +88,21 @@ import { useFormFactor } from "@/platform/formFactor";
 import { formatShortTimestamp, openAutomations, useAutomations, useAutomationsSync } from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
+import { independentRoot } from "./project";
 import { useTx } from "@/platform/i18n";
 import { executeAction, registerAction } from "@/platform/actions";
 import { sessionTooltip } from "./sessionTooltip";
 
-/** The window's projects when it holds several (a workspace), else none. */
 function useWorkspaceProjects(): readonly string[] {
-  const projects = useProject((s) => s.project?.workspace?.projects);
-  return projects && projects.length > 1 ? projects : NO_PROJECTS;
+  const project = useProject((s) => s.project);
+  const tasks = useAgents((s) => s.tasks);
+  return useMemo(() => {
+    if (!project) return [];
+    const roots = new Set(project.workspace?.projects ?? [project.root]);
+    for (const task of tasks.values()) roots.add(task.projectRoot ?? project.root);
+    return [...roots];
+  }, [project, tasks]);
 }
-const NO_PROJECTS: readonly string[] = [];
 
 export function AgentsHeaderActions() {
   const several = useWorkspaceProjects().length > 1;
@@ -775,7 +780,9 @@ function AgentsDesktopView() {
                 : n.kind === "custom"
                   ? n.group.name
                   : n.kind === "project"
-                    ? basename(n.root)
+                    ? independentRoot(n.root)
+                      ? tx("Independent chat")
+                      : basename(n.root)
                     : n.group.label
         }
         getChildren={(n) =>
@@ -856,7 +863,13 @@ function AgentsDesktopView() {
             case "custom":
               return <GroupRow label={n.group.name} count={n.tasks.length} />;
             case "project":
-              return <GroupRow icon="folder" label={basename(n.root)} count={n.tasks.length} />;
+              return (
+                <GroupRow
+                  icon="folder"
+                  label={independentRoot(n.root) ? tx("Independent chat") : basename(n.root)}
+                  count={n.tasks.length}
+                />
+              );
             case "group":
               return (
                 <GroupRow
@@ -974,9 +987,11 @@ function AgentsDesktopView() {
                       </Badge>
                     </span>
                   )}
-                  {project?.workspace && !rootOf && (
+                  {project && workspaceProjects.length > 1 && !rootOf && (
                     <span className={styles.taskProject} title={n.task.projectRoot ?? project.root}>
-                      {basename(n.task.projectRoot ?? project.root)}
+                      {independentRoot(n.task.projectRoot ?? project.root)
+                        ? tx("Independent chat")
+                        : basename(n.task.projectRoot ?? project.root)}
                     </span>
                   )}
                   {!n.inComparison && n.task.batch?.label && (

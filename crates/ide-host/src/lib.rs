@@ -695,6 +695,7 @@ impl Host {
         let mut terminals = self.terminals.detach_key(project.views.key());
         terminals.extend(self.terminals.detach_key(self.owner_window(window)));
         let root = (!project.light).then(|| project.root.clone());
+        self.unsubscribe_window_agents(window, &project);
         let shutdown_agents = if !project.light
             && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
         {

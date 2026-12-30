@@ -19,6 +19,8 @@ const ok = <T,>(data: T) => Promise.resolve({ status: "ok", data });
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    recentProjects: async () => [{ path: "/other" }, { path: "/restricted" }],
+    projectTrustStatus: (path: string) => ok({ trusted: path === "/other" }),
     agentProviders: () => ok(backend.providers),
     agentRefreshModels: (provider: string) =>
       ok({
@@ -459,7 +461,7 @@ it("shows workspace folder and branch names as written in Chinese", async () => 
       within(screen.getByRole("listbox"))
         .getAllByRole("option")
         .map((o) => o.textContent),
-    ).toEqual(["dev/ws/dev", "test/ws/test"]);
+    ).toEqual(["dev/ws/dev", "test/ws/test", tx("Independent chat") + tx("No project")]);
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
     fireEvent.click(await screen.findByRole("button", { name: tx("Base branch") }));
     expect(
@@ -470,5 +472,29 @@ it("shows workspace folder and branch names as written in Chinese", async () => 
   } finally {
     _resetI18nForTests();
     useProject.setState({ project: null });
+  }
+});
+
+it.each([
+  ["Independent chat", "__openidea_independent_chat__"],
+  ["other", "/other"],
+])("starts a local task in %s", async (label, projectRoot) => {
+  const previous = useProject.getState().project;
+  useProject.setState({ project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo });
+  try {
+    render(<HomeEditor />);
+    await waitFor(() => expect(useAgents.getState().draft.projectRoot).toBe("/repo"));
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    const list = within(screen.getByRole("listbox"));
+    await list.findByText("other");
+    expect(list.queryByText("restricted")).toBeNull();
+    fireEvent.click(list.getByText(label));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(backend.create).toHaveBeenCalledWith(expect.objectContaining({ projectRoot, isolation: "local" })),
+    );
+    expect(backend.create.mock.calls[0]![0].prompt.editor).toBeFalsy();
+  } finally {
+    useProject.setState({ project: previous });
   }
 });

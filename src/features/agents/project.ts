@@ -11,3 +11,9 @@ export function defaultTaskProject(
   const active = activePath ? projectFolder(project, activePath)?.root : null;
   return active ?? (last && members.includes(last) ? last : (members[0] ?? null));
 }
+
+export const independentChat = "__openidea_independent_chat__";
+
+export function independentRoot(root: string): boolean {
+  return root === independentChat || /[\\/]automations[\\/]chat-workspace[\\/]?$/.test(root);
+}

@@ -18,6 +18,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with: { key: custom-bindings }
+      - run: cargo test --locked -p ide-host --lib shared_desktop_sessions
       - run: cargo test --locked -p openidea --test export_bindings
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -28,6 +29,7 @@ jobs:
   windows:
     env:
       OPENIDEA_BUILD: ${{ github.sha }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     runs-on: windows-latest
