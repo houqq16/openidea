@@ -57,6 +57,11 @@
   flex: none;
   border-bottom: 1px solid var(--border-editor-tabs, var(--border));
 }
+.tabs.agentRow {
+  background: color-mix(in srgb, var(--file-color-violet) 13%, var(--bg-editor));
+  --tab-selected-bg: color-mix(in srgb, var(--file-color-violet) 27%, var(--bg-editor));
+  --tab-selected-border: var(--file-color-violet);
+}
 .readOnlyLock {
   flex: none;
   margin-right: var(--space-1);
@@ -532,6 +537,9 @@
 /* Use small font for labels: IDEA's small font (UI font size minus 2px, at least 11px), never above the tab font. */
 .smallLabels {
   --tab-label-font-size: min(var(--fs-chrome), max(var(--fs-tiny), 11px));
+}
+.tabRows.tabsHidden {
+  display: none;
 }
 .tabRows {
   flex: none;

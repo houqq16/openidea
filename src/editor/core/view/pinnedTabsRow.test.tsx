@@ -25,8 +25,11 @@ const tab = (n: number, pinned: boolean): Tab => ({
 const originalTabs = useTabs.getState();
 const originalProject = useProject.getState();
 
-function seed(pinned: boolean[], tabs: Record<string, unknown>) {
+function seed(pinned: boolean[], tabs: Record<string, unknown>, kinds: string[] = []) {
   const list = pinned.map((p, i) => tab(i + 1, p));
+  kinds.forEach((kind, i) => {
+    if (kind !== "file") list[i]!.input = { kind, key: "session" + i };
+  });
   useTabs.setState({
     layout: { kind: "pane", paneId: "p1" },
     panes: { p1: { id: "p1", tabs: list, active: list[0]!.id, mru: list.map((t) => t.id) } },
@@ -112,5 +115,41 @@ describe("Use small font for labels", () => {
     seed([true, false, false], tabs);
     render(<EditorAreaView />);
     expect(small()).toEqual(expected);
+  });
+});
+
+describe("agent conversation row", () => {
+  it("groups interleaved conversations and wraps the remaining tabs", () => {
+    seed([true, false, false, false, false], { multipleRows: false, pinnedSeparateRow: true }, [
+      "agent-session",
+      "file",
+      "agent-home",
+      "file",
+      "agent-swarm",
+    ]);
+    render(<EditorAreaView />);
+    const lists = screen.getAllByRole("tablist");
+    expect(lists).toHaveLength(2);
+    const ids = (row: HTMLElement) =>
+      within(row)
+        .getAllByRole("tab")
+        .map((el) => el.id);
+    expect(ids(lists[0]!)).toEqual(["editor-p1-tab-t1", "editor-p1-tab-t3", "editor-p1-tab-t5"]);
+    expect(ids(lists[1]!)).toEqual(["editor-p1-tab-t2", "editor-p1-tab-t4"]);
+    expect(lists[0]!.parentElement).toHaveClass(styles.agentRow!);
+    expect(lists[1]!.parentElement).not.toHaveClass(styles.agentRow!);
+  });
+  it.each([{ agentSeparateRow: false }, { placement: "left" }, { placement: "bottom" }])(
+    "respects existing layout %o",
+    (prefs) => {
+      seed([false, false], prefs, ["file", "agent-session"]);
+      render(<EditorAreaView />);
+      expect(screen.getAllByRole("tablist")).toHaveLength(1);
+    },
+  );
+  it("does not reserve an empty file row", () => {
+    seed([false, false], { multipleRows: true }, ["agent-session", "agent-home"]);
+    render(<EditorAreaView />);
+    expect(screen.getAllByRole("tablist")).toHaveLength(1);
   });
 });

@@ -655,28 +655,51 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
   // Settings › Editor Tabs › Tab placement Left / Right: a vertical, scrolling column.
   const vertical = tabPrefs.placement === "left" || tabPrefs.placement === "right";
   const sideTabsStyle = useSideTabsStyle();
-  const pinnedRow = tabPrefs.pinnedSeparateRow && pinnedCount > 0 && pinnedCount < tabs.length;
+  const grouped = tabPrefs.agentSeparateRow && tabPrefs.placement === "top";
+  const rows = useMemo(() => {
+    const agents: number[] = [];
+    const files: number[] = [];
+    if (grouped) {
+      tabs.forEach(({ input }, index) => {
+        const agent = input.kind === "agent-session" || input.kind === "agent-home" || input.kind === "agent-swarm";
+        (agent ? agents : files).push(index);
+      });
+    }
+    return { agents, files };
+  }, [tabs, grouped]);
+  const splitRows = grouped && rows.agents.length > 0;
+  const pinnedRow = !splitRows && tabPrefs.pinnedSeparateRow && pinnedCount > 0 && pinnedCount < tabs.length;
   const dnd = useMemo(() => {
     // A tab released outside the window detaches into a forced new window.
     const dropOutside = (raw: string) => {
       const p = parseTabPayload(raw);
       if (p) void ctrl.detachTab(p.paneId, p.tabId);
     };
-    const strip = (offset: number, pin?: boolean): TabsDnd => ({
-      type: EDITOR_TAB_MIME,
-      payload: (tabId) => JSON.stringify({ paneId, tabId }),
-      accepts: (data) => acceptsEditorDrop(data.type, data),
-      onDrop: (raw, index) => {
-        const p = parseTabPayload(raw);
-        if (p) ctrl.moveTab(p.paneId, p.tabId, paneId, index + offset, pin);
-      },
-      onExternalDrop: (data, index, x, y) => {
-        dropOnEditor(data, { paneId, zone: "center", index: index + offset, pinned: pin, x, y });
-      },
-      onDropOutside: dropOutside,
-    });
-    return { all: strip(0), pinned: strip(0, true), rest: strip(pinnedCount, false) };
-  }, [ctrl, paneId, pinnedCount]);
+    // A visible row can contain non-contiguous indexes in the pane's tab model.
+    const strip = (offset: number, pin?: boolean, indexes?: number[]): TabsDnd => {
+      const position = (index: number) => (indexes ? (indexes[index] ?? (indexes.at(-1) ?? -1) + 1) : index + offset);
+      return {
+        type: EDITOR_TAB_MIME,
+        payload: (tabId) => JSON.stringify({ paneId, tabId }),
+        accepts: (data) => acceptsEditorDrop(data.type, data),
+        onDrop: (raw, index) => {
+          const p = parseTabPayload(raw);
+          if (p) ctrl.moveTab(p.paneId, p.tabId, paneId, position(index), pin);
+        },
+        onExternalDrop: (data, index, x, y) => {
+          dropOnEditor(data, { paneId, zone: "center", index: position(index), pinned: pin, x, y });
+        },
+        onDropOutside: dropOutside,
+      };
+    };
+    return {
+      all: strip(0),
+      pinned: strip(0, true),
+      rest: strip(pinnedCount, false),
+      agents: strip(0, undefined, rows.agents),
+      files: strip(0, undefined, rows.files),
+    };
+  }, [ctrl, paneId, pinnedCount, rows]);
 
   // Dropping a tab or project files on the editor: an edge splits, the middle opens / moves here.
   const contentRef = useRef<HTMLDivElement>(null);
@@ -744,10 +767,11 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
   };
 
   const hidden = tabPrefs.placement === "none" || distractionFree;
-  const strip = (stripItems: TabItem[], stripDnd: TabsDnd, trailing: ReactNode) => (
+  const strip = (stripItems: TabItem[], stripDnd: TabsDnd, trailing: ReactNode, row?: "agents" | "files") => (
     <Tabs
       className={clsx(
         styles.tabs,
+        row === "agents" && styles.agentRow,
         tabPrefs.smallLabels && styles.smallLabels,
         !pinnedRow && hidden && styles.tabsHidden,
       )}
@@ -758,7 +782,15 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
       activeId={pane.active}
       panelIdPrefix={`editor-${paneId}`}
       dnd={stripDnd}
-      layout={tabPrefs.multipleRows ? "wrap" : tabPrefs.oneRowOverflow === "squeeze" ? "squeeze" : "scroll"}
+      layout={
+        row === "agents"
+          ? "scroll"
+          : row === "files" || tabPrefs.multipleRows
+            ? "wrap"
+            : tabPrefs.oneRowOverflow === "squeeze"
+              ? "squeeze"
+              : "scroll"
+      }
       hiddenTabsOnly
       closePosition={tabPrefs.closeButtonPosition === "left" ? "left" : "right"}
       onSelect={(id) => ctrl.activate(paneId, id)}
@@ -806,14 +838,30 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
       onFocus={onFocus}
       onBlur={onBlur}
     >
-      {pinnedRow ? (
+      {splitRows ? (
+        <div className={clsx(styles.tabRows, hidden && styles.tabsHidden)}>
+          {strip(
+            rows.agents.map((i) => items[i]!),
+            dnd.agents,
+            rows.files.length ? undefined : actions,
+            "agents",
+          )}
+          {rows.files.length > 0 &&
+            strip(
+              rows.files.map((i) => items[i]!),
+              dnd.files,
+              actions,
+              "files",
+            )}
+        </div>
+      ) : pinnedRow ? (
         // Settings › Editor Tabs › Show pinned tabs in a separate row.
         <div className={clsx(styles.tabRows, hidden && styles.tabsHidden)}>
           {strip(items.slice(0, pinnedCount), dnd.pinned, vertical ? actions : undefined)}
           {strip(items.slice(pinnedCount), dnd.rest, vertical ? undefined : actions)}
         </div>
       ) : (
-        strip(items, dnd.all, actions)
+        strip(items, dnd.all, actions, grouped ? "files" : undefined)
       )}
       {vertical && !hidden && <SideTabsResizer side={tabPrefs.placement === "left" ? "left" : "right"} />}
       <div className={styles.body}>

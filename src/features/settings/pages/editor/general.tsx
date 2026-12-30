@@ -652,6 +652,11 @@ const TABS = editorPage({
           keywords: ["One row", "Scroll the tabs panel", "Squeeze tabs", "Multiple rows"],
           component: TabRows,
         },
+        {
+          t: "check",
+          key: `${P}.tabs.agentSeparateRow`,
+          label: "Keep agent conversations in one row above wrapping file tabs",
+        },
         { t: "check", key: `${P}.tabs.pinnedSeparateRow`, label: "Show pinned tabs in a separate row" },
         { t: "check", key: `${P}.tabs.smallLabels`, label: "Use small font for labels" },
         { t: "check", key: `${P}.tabs.showFileIcon`, label: "Show file icon" },

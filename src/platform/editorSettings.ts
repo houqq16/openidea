@@ -235,6 +235,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     placement: "top",
     multipleRows: false,
     oneRowOverflow: "scroll",
+    agentSeparateRow: true,
     pinnedSeparateRow: false,
     smallLabels: false,
     showFileIcon: true,

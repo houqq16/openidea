@@ -258,6 +258,7 @@ pub struct EditorTabsSettings {
     pub multiple_rows: bool,
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
+    pub agent_separate_row: bool,
     pub pinned_separate_row: bool,
     /// Tab titles in the small UI font.
     pub small_labels: bool,
@@ -286,6 +287,7 @@ impl Default for EditorTabsSettings {
             placement: "top".into(),
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
+            agent_separate_row: true,
             pinned_separate_row: false,
             small_labels: false,
             show_file_icon: true,
