@@ -1,0 +1,52 @@
+name: Custom Windows build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["custom-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  bindings:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { key: custom-bindings }
+      - run: cargo test --locked -p openidea --test export_bindings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: generated-bindings
+          path: src/bindings.ts
+          if-no-files-found: error
+
+  windows:
+    env:
+      OPENIDEA_BUILD: ${{ github.sha }}
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with: { version: 11.28.12 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with: { targets: x86_64-pc-windows-msvc }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { key: custom-win-x64 }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm vitest run src/editor/core/view/pinnedTabsRow.test.tsx
+      - run: pnpm exec tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.custom.conf.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: OpenIDEA-Custom-x64-${{ github.run_number }}
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

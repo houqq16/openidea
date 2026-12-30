@@ -1,0 +1,7 @@
+{
+  "productName": "OpenIDEA Custom",
+  "identifier": "io.github.houqq16.openidea",
+  "mainBinaryName": "openidea-custom",
+  "bundle": { "createUpdaterArtifacts": false },
+  "plugins": { "updater": { "endpoints": [] } }
+}
